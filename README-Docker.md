@@ -333,37 +333,13 @@ chmod 600 .env
 echo "站长密码: $APW"    # 只显示这一次，抄走后不要留在任何文件里
 ```
 
-然后把域名改成你自己的：
-
-```bash
-sed -i 's|^DOMAIN=.*|DOMAIN=movie.example.com|' .env
-```
-
-**查看生成的站长密码并保存**（只此一次，请马上存进你的密码管理器）：
-
-```bash
-grep -E '^(USERNAME|PASSWORD)=' .env
-```
-
-检查有没有遗漏：
-
-```bash
-grep -E "example.com|请改成" .env || echo "OK：没有遗留的占位内容"
-```
-
-**应该看到** `OK：没有遗留的占位内容`。
-
-> 如果提示 `openssl: command not found`：`sudo apt-get install -y openssl` 后重新执行第一段命令。
->
-> 🔒 **`.env` 权限必须是 600**（只有你自己能读）。**不要**把它提交到 Git，不要发到聊天里。`AUTH_SECRET` 泄露意味着别人可以伪造登录状态；泄露后要重新生成并重启（所有人需要重新登录）。
->
-> 💡 把 `.env` 另外保存到密码管理器里。丢了 `.env` 又没有备份，只能重新生成（登录状态会全部失效）。
+要点：REDIS_URL 里的密码和 REDIS_PASSWORD 必须同源（用同一个 $RPW 变量拼），否则应用连 Redis 报 WRONGPASS。
 
 ---
 
 ## 7. 创建 `docker-compose.yml` 和 `Caddyfile`
 
-**整段复制**执行，**命令里的 `<<'EOF'`（EOF 两边有单引号）不能漏**，否则里面的 `$$`、`${...}` 会被服务器提前替换，导致文件内容错误。
+所有密钥通过 env_file 注入，compose 里不写任何 ${变量} 插值。应用 CPU 限额按机器实际可用核数填，1 核机填 0.8,核心数增加这里的值也应增加，否则不会增加性能。
 
 ### 7.1 `docker-compose.yml`
 
@@ -519,6 +495,7 @@ ieueer.com, www.ieueer.com {
 }
 EOF
 ```
+其中 header_up X-Forwarded-For {remote_host} 是把客户端伪造的 XFF 覆盖成真实来源 IP — 配合应用侧 TRUST_X_FORWARDED_FOR=true＋TRUSTED_PROXY_HOPS=1，IP 限流才不可绕过。
 
 ### 7.3 这些配置做了什么（想了解可以看，不看也不影响部署）
 
