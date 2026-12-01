@@ -316,25 +316,21 @@ sudo ss -tlnp | grep -E ':80 |:443 '
 在 `PurpleMoon-main` 目录里，**整段复制**执行：
 
 ```bash
-cat > .env <<EOF
-# ===== 需要你修改的 1 项 =====
-# 你的域名（必须已经解析到本服务器，不要写 http:// 或 https://）
-DOMAIN=movie.example.com
-
-# ===== 以下自动生成，不用改（站长密码只含字母数字，避免 .env 里的特殊字符问题）=====
-USERNAME=admin
-PASSWORD=$(openssl rand -hex 12)
-AUTH_SECRET=$(openssl rand -hex 32)
-CRON_SECRET=$(openssl rand -hex 32)
-REDIS_PASSWORD=$(openssl rand -hex 16)
-
-# ===== 可选 =====
-# 是否开放注册：false=只有你自己用（推荐先保持 false）
-ENABLE_REGISTER=false
-# 国内服务器构建镜像慢或失败时，取消下一行注释，改用国内 npm 镜像
-# NPM_REGISTRY=https://registry.npmmirror.com
-EOF
+cd /opt/purplemoon
+APW=$(openssl rand -base64 15 | tr -dc 'A-Za-z0-9' | head -c 16)   # 站长密码，记下来
+RPW=$(openssl rand -hex 24)                                        # Redis 密码，只用一次变量
+{
+  echo "USERNAME=admin"
+  echo "PASSWORD=$APW"
+  echo "AUTH_SECRET=$(openssl rand -hex 32)"
+  echo "CRON_SECRET=$(openssl rand -hex 32)"
+  echo "REDIS_PASSWORD=$RPW"
+  echo "REDIS_URL=redis://:$RPW@purplemoon-redis:6379"
+  echo "DOMAIN=ieueer.com"
+  echo "ENABLE_REGISTER=false"
+} > .env
 chmod 600 .env
+echo "站长密码: $APW"    # 只显示这一次，抄走后不要留在任何文件里
 ```
 
 然后把域名改成你自己的：
@@ -373,68 +369,45 @@ grep -E "example.com|请改成" .env || echo "OK：没有遗留的占位内容"
 
 ```bash
 cat > docker-compose.yml <<'EOF'
-# PurpleMoon 2.8.9 加固版 docker-compose.yml
-# 与官方 README 的版本相比，只加固、不改功能：网络隔离、最小权限、资源限额、日志限额。
-# 说明：本文件语法已用 `docker compose config` 检查；首次部署后请按 README-Docker.md 第 9 步的验证清单逐项确认。
-
 services:
-  # ---------- 本站程序 ----------
   purplemoon:
-    build:
-      context: .
-      args:
-        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
-    image: purplemoon:2.8.9            # 写明版本号，避免 latest 分不清跑的是哪一版
+    image: ghcr.io/purplesat/purplemoon:pmdc-v2
     container_name: purplemoon
     restart: unless-stopped
     depends_on:
       purplemoon-redis:
         condition: service_healthy
+    env_file:
+      - .env
     environment:
-      - USERNAME=${USERNAME:?请在 .env 中设置 USERNAME}
-      - PASSWORD=${PASSWORD:?请在 .env 中设置 PASSWORD}
-      - AUTH_SECRET=${AUTH_SECRET:?请在 .env 中设置 AUTH_SECRET}
-      - CRON_SECRET=${CRON_SECRET:?请在 .env 中设置 CRON_SECRET}
       - NEXT_PUBLIC_STORAGE_TYPE=redis
-      - REDIS_URL=redis://:${REDIS_PASSWORD:?请在 .env 中设置 REDIS_PASSWORD}@purplemoon-redis:6379
-      - NEXT_PUBLIC_ENABLE_REGISTER=${ENABLE_REGISTER:-false}
-      # 前面只有 Caddy 一层代理。若 Caddy 前面还有 CDN（如 Cloudflare 橙色云朵），这里的真实 IP 识别不再准确，
-      # 需要额外配置，见 README-Docker.md 第 14 节；没有 CDN 时保持现状即可
       - TRUST_X_FORWARDED_FOR=true
       - TRUSTED_PROXY_HOPS=1
-      # Turnstile 密钥填错导致站长也登不上时，取消下一行注释并重启，登录后修正密钥再注释回去
-      # - TURNSTILE_DISABLED=true
+      - COOKIE_SECURE=true
     networks:
-      - frontend      # 与 Caddy 通信，并负责对外访问资源站（需要出网）
-      - backend       # 只用来访问 Redis
-    # ---- 最小权限 ----
-    # Dockerfile 里已经是 nextjs(1001) 非 root 用户
+      - frontend
+      - backend
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # 注意：这里不加 read_only: true。实测 start.js 每次启动都会写 /app/public/manifest.json，
-    # 根文件系统只读会直接启动失败（EACCES）。
     tmpfs:
       - /tmp
-    # ---- 资源限额：防止单个异常请求把宿主机拖垮 ----
     mem_limit: 768m
-    cpus: 1.5
+    cpus: 0.8
     pids_limit: 256
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
-    # 注意：故意没有 ports —— 只能被同一个 Compose 里的 Caddy 访问
 
-  # ---------- 数据库 ----------
   purplemoon-redis:
-    image: redis:7-alpine              # 建议部署后用 `docker image inspect` 取摘要，改成 redis@sha256:... 固定
+    image: redis:7-alpine
     container_name: purplemoon-redis
     restart: unless-stopped
-    environment:
-      - REDIS_PASSWORD=${REDIS_PASSWORD:?请在 .env 中设置 REDIS_PASSWORD}
+    env_file:
+      - .env
     command:
       - sh
       - -c
@@ -442,8 +415,8 @@ services:
     volumes:
       - redis-data:/data
     networks:
-      - backend                        # 只在内部网络上，不能出网，也不会被 Caddy 访问到
-    user: "999:999"                    # redis 镜像里的 redis 用户。已有旧数据卷的升级方法见文末
+      - backend
+    user: "999:999"
     read_only: true
     tmpfs:
       - /tmp
@@ -464,9 +437,8 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # ---------- 门卫：HTTPS + 域名 ----------
   caddy:
-    image: caddy:2                     # 同样建议固定到具体版本或摘要
+    image: caddy:2
     container_name: purplemoon-caddy
     restart: unless-stopped
     depends_on:
@@ -476,11 +448,9 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
-    environment:
-      - DOMAIN=${DOMAIN:?请在 .env 中设置 DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data               # 保存 HTTPS 证书，请勿删除
+      - caddy-data:/data
       - caddy-config:/config
     networks:
       - frontend
@@ -502,9 +472,9 @@ networks:
   frontend:
     ipam:
       config:
-        - subnet: 172.29.0.0/24        # 固定网段，方便在宿主机上写出口防火墙规则（见 egress-firewall.sh）
+        - subnet: 172.29.0.0/24
   backend:
-    internal: true                     # 内部网络：容器之间能通，但不能访问外网
+    internal: true
 
 volumes:
   redis-data:
@@ -518,8 +488,6 @@ EOF
 ```bash
 cat > Caddyfile <<'EOF'
 {
-	# 防慢速连接占满：只限制读请求头/请求体和空闲时间。
-	# 故意不设写超时，因为搜索结果是边查边流式返回的。
 	servers {
 		timeouts {
 			read_header 10s
@@ -529,7 +497,7 @@ cat > Caddyfile <<'EOF'
 	}
 }
 
-{$DOMAIN} {
+ieueer.com, www.ieueer.com {
 	encode gzip zstd
 
 	header {
@@ -540,15 +508,12 @@ cat > Caddyfile <<'EOF'
 		-Server
 	}
 
-	# 后台导入配置等接口可能较大，给 10MB 上限，防超大请求体
 	request_body {
 		max_size 10MB
 	}
 
 	reverse_proxy purplemoon:3000 {
-		# 搜索结果是边查边返回的，关闭缓冲才能实时看到
 		flush_interval -1
-		# 明确用真实来源地址覆盖客户端自带的 X-Forwarded-For，配合 TRUSTED_PROXY_HOPS=1
 		header_up X-Forwarded-For {remote_host}
 	}
 }
@@ -589,10 +554,13 @@ docker compose config -q && echo "配置文件格式正确"
 - 提示 `请在 .env 中设置 xxx`：`.env` 里缺了这一项，回第 6 步补上。
 - 提示 `yaml: ...` 或 `unknown ...`：`docker-compose.yml` 被复制坏了，回第 7 步重新复制。
 
-### 8.2 构建并启动（第一次需要 3～10 分钟）
+### 8.2 拉取并启动（第一次需要 3～10 分钟）
 
 ```bash
-docker compose up -d --build
+docker compose config -q          # 先验语法，无输出即通过
+docker compose pull               # 方式 A 拉 GHCR 镜像（方式 B 则先 docker load 导入）
+docker compose up -d
+docker compose ps                 # 期望：purplemoon (healthy)、purplemoon-redis (healthy)、purplemoon-caddy Up
 ```
 
 屏幕上会滚动大量文字，这是在下载基础镜像、安装依赖、编译网站，**请耐心等待，不要中断**。结束时应该看到类似：
@@ -605,6 +573,36 @@ docker compose up -d --build
 
 > 构建中途出现 `Killed`：内存不足，回第 4 步加虚拟内存后重试。
 > 构建卡在 `pnpm install` 或报网络错误：在 `.env` 里启用 `NPM_REGISTRY=https://registry.npmmirror.com` 那行，重新执行本命令。
+
+### 8.2.1验收清单（全部实测项）
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://ieueer.com/login        # 200（且证书无警告）
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://ieueer.com/login   # 308 跳 https
+# 登录拿 cookie 后：
+curl -s -b cookie.txt https://ieueer.com/api/me                          # role 应为 owner
+curl -s -b cookie.txt 'https://ieueer.com/api/search?q=功夫女足' | head -c 200     # 有结果（冷搜索约 8 秒属正常）
+curl -s -b cookie.txt 'https://ieueer.com/api/detail?id=83273&source=dyttzy' | head -c 300  # 标题《功夫女足》、有剧集（补丁验证点）
+docker stats --no-stream                                                 # 应用内存约 70–100MB 为正常
+```
+### 8.2.3 更新与回滚
+
+更新版本 = 换标签，不动数据（数据在 Redis 卷和 .env 里）：
+
+```bash
+# 1. 新镜像推到 GHCR（如 pmdc-v2）；2. 改 compose 的 image 标签；3. 拉取重启
+docker compose pull && docker compose up -d
+```
+
+回滚 = 把 image 标签改回旧值再 `pull && up -d`。GHCR 上保留至少一个旧标签不要删。
+
+常用运维：
+
+```bash
+docker compose logs -f purplemoon     # 看应用日志
+docker compose restart purplemoon     # 只重启应用
+docker exec purplemoon-redis redis-cli -a '<REDIS_PASSWORD>' info keyspace   # 看数据量
+```
 
 ### 8.3 查看运行状态
 
